@@ -1,0 +1,153 @@
+# NEXORA on a VPS (VPS mode): runs day and night, whether or not any computer of the owner is on.
+#   MySQL 8.4 · migrations · api · worker · Caddy (HTTPS, web app, /api) · nightly backups
+#
+#   cp infra/docker/.env.example infra/docker/.env && chmod 600 infra/docker/.env   # fill in every value
+#   infra/scripts/deploy.sh            # first install and every update (docs/DEPLOYMENT.md)
+#
+# Only Caddy publishes ports (80, 443). MySQL and the api are reachable on the private network only.
+# `restart: unless-stopped` with Docker enabled at boot brings everything back after a reboot or a crash.
+
+x-logging: &logging
+  # Docker keeps each service's logs (JSON lines) and rotates them: at most 5 × 10 MB per service.
+  driver: json-file
+  options: { max-size: "10m", max-file: "5" }
+
+x-server-env: &server-env
+  NODE_ENV: production
+  NEXORA_MODE: vps
+  HOST: 0.0.0.0
+  PORT: "4000"
+  DATABASE_URL: mysql://nexora:${MYSQL_PASSWORD}@mysql:3306/nexora
+  JOBS_DATABASE_URL: mysql://nexora:${MYSQL_PASSWORD}@mysql:3306/nexora_jobs
+  NEXORA_MASTER_KEY: ${NEXORA_MASTER_KEY:?set NEXORA_MASTER_KEY}
+  NEXORA_MASTER_KEY_VERSION: ${NEXORA_MASTER_KEY_VERSION:-1}
+  NEXORA_PREVIOUS_KEYS: ${NEXORA_PREVIOUS_KEYS:-}
+  PUBLIC_URL: https://${NEXORA_DOMAIN:?set NEXORA_DOMAIN}
+  WEBHOOK_BASE_URL: ${WEBHOOK_BASE_URL:-}
+  CORS_ORIGINS: ${CORS_ORIGINS:-}
+  TRUST_PROXY: "1"
+  SMTP_URL: ${SMTP_URL:-}
+  MAIL_FROM: ${MAIL_FROM:-}
+  INTERNAL_TOKEN: ${INTERNAL_TOKEN:?set INTERNAL_TOKEN}
+  INTERNAL_API_URL: http://api:4000
+  LOG_LEVEL: ${LOG_LEVEL:-info}
+  MEDIA_DIR: /app/media
+
+services:
+  mysql:
+    image: mysql:8.4
+    restart: unless-stopped
+    logging: *logging
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?set MYSQL_ROOT_PASSWORD}
+      MYSQL_DATABASE: nexora
+      MYSQL_USER: nexora
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?set MYSQL_PASSWORD}
+    volumes:
+      - mysql:/var/lib/mysql
+      - ./mysql/nexora.cnf:/etc/mysql/conf.d/nexora.cnf:ro
+      - ./mysql/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p\"$$MYSQL_ROOT_PASSWORD\" --silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+    stop_grace_period: 60s
+
+  # Applies pending migrations, then exits. Never resets or drops data (`prisma migrate deploy`).
+  # deploy.sh takes a backup before it runs.
+  migrate:
+    build: { context: ../.., dockerfile: infra/docker/Dockerfile, target: server }
+    image: nexora-server:${NEXORA_VERSION:-latest}
+    restart: "no"
+    logging: *logging
+    command: ["sh", "-c", "cd packages/db && exec npx --no-install prisma migrate deploy"]
+    environment: *server-env
+    depends_on:
+      mysql: { condition: service_healthy }
+
+  api:
+    image: nexora-server:${NEXORA_VERSION:-latest}
+    restart: unless-stopped
+    init: true
+    logging: *logging
+    command: ["node", "apps/server/dist/main.api.js"]
+    environment: *server-env
+    # Ad photos and videos uploaded in NEXORA (backed up with the database).
+    volumes:
+      - media:/app/media
+    depends_on:
+      mysql: { condition: service_healthy }
+      migrate: { condition: service_completed_successfully }
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4000/api/v1/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      start_period: 30s
+      retries: 4
+    stop_grace_period: 20s
+
+  worker:
+    image: nexora-server:${NEXORA_VERSION:-latest}
+    restart: unless-stopped
+    init: true
+    logging: *logging
+    command: ["node", "apps/server/dist/main.worker.js"]
+    environment: *server-env
+    volumes:
+      - media:/app/media
+    depends_on:
+      api: { condition: service_healthy }
+    # The worker touches this file while its heartbeat is fresh, and exits by itself when it is stuck.
+    healthcheck:
+      test: ["CMD", "node", "-e", "try{process.exit(Date.now()-require('fs').statSync('/tmp/nexora-worker.alive').mtimeMs<180000?0:1)}catch{process.exit(1)}"]
+      interval: 60s
+      timeout: 5s
+      start_period: 120s
+      retries: 3
+    # Lets linked WhatsApp phones and running steps finish cleanly.
+    stop_grace_period: 30s
+
+  caddy:
+    build: { context: ../.., dockerfile: infra/docker/Dockerfile, target: web }
+    image: nexora-web:${NEXORA_VERSION:-latest}
+    restart: unless-stopped
+    logging: *logging
+    environment:
+      NEXORA_DOMAIN: ${NEXORA_DOMAIN}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      api: { condition: service_healthy }
+
+  # Backs up both databases and the media every day at BACKUP_TIME (UTC) into BACKUP_DIR on the host,
+  # and at start when the last backup is over a day old. On demand: infra/scripts/backup.sh
+  backup:
+    build: { context: ../.., dockerfile: infra/docker/Dockerfile, target: backup }
+    image: nexora-backup:${NEXORA_VERSION:-latest}
+    restart: unless-stopped
+    logging: *logging
+    environment:
+      MYSQL_HOST: mysql
+      MYSQL_PWD: ${MYSQL_ROOT_PASSWORD}
+      BACKUP_TIME: ${BACKUP_TIME:-03:15}
+      KEEP_DAILY: ${BACKUP_KEEP_DAILY:-7}
+      KEEP_WEEKLY: ${BACKUP_KEEP_WEEKLY:-4}
+      KEEP_MONTHLY: ${BACKUP_KEEP_MONTHLY:-6}
+      BACKUP_AGE_RECIPIENT: ${BACKUP_AGE_RECIPIENT:-}
+    volumes:
+      - ${BACKUP_DIR:-/var/backups/nexora}:/backups
+      - media:/media
+    depends_on:
+      mysql: { condition: service_healthy }
+
+volumes:
+  mysql:
+  media:
+  caddy-data:
+  caddy-config:

@@ -1,0 +1,192 @@
+/*
+ * NEXORA design tokens.
+ * Every colour in the product comes from these variables, so theme (light/dark) and accent
+ * changes apply to every screen, dialog, table and chart at once. Components never use raw
+ * hex values or Tailwind's palette colours.
+ *
+ * Theme:  <html class="dark">            (set before first paint by the theme script)
+ * Accent: <html data-accent="indigo">    (indigo · blue · violet · emerald · amber · rose · graphite)
+ * Density:<html data-density="compact">
+ */
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --canvas: #f7f7f5;
+  --surface: #ffffff;
+  --subtle: #fafaf9;
+  --muted: #f1f1ef;
+  --line: #e8e7e4;
+  --line-strong: #d9d8d4;
+  --fg: #16171a;
+  --fg-muted: #5a5c64;
+  --fg-subtle: #6b6d75; /* 4.5:1 or more on canvas, surface and muted (WCAG AA) */
+
+  /* Status text reaches 4.5:1 on its own soft background and on every surface (WCAG AA). */
+  --success: #127336;
+  --success-soft: rgb(18 115 54 / 0.1);
+  --warning: #a04a08;
+  --warning-soft: rgb(160 74 8 / 0.1);
+  --danger: #bb2525;
+  --danger-soft: rgb(187 37 37 / 0.09);
+  --info: #1d56d6;
+  --info-soft: rgb(29 86 214 / 0.09);
+
+  --shadow-sm: 0 1px 2px rgb(16 17 20 / 0.05);
+  --shadow-md: 0 1px 2px rgb(16 17 20 / 0.04), 0 6px 20px rgb(16 17 20 / 0.06);
+  --shadow-lg: 0 16px 48px rgb(16 17 20 / 0.16), 0 2px 6px rgb(16 17 20 / 0.06);
+  --overlay: rgb(16 17 20 / 0.36);
+
+  /* Chart series: a fixed categorical order validated for colour-vision deficiency
+     (dataviz validator, adjacent pairs, on #ffffff / #141518). Never the user accent,
+     so changing the accent can't repaint or weaken data. Slots 2-3 sit below 3:1 on
+     light surfaces, so every chart ships a legend and a table view. */
+  --series-1: #257de0;
+  --series-2: #f47230;
+  --series-3: #00b894;
+  --series-4: #f2a600;
+  --series-5: #ee7fac;
+  --chart-grid: #eeedea;
+  --chart-axis: #cfcec9;
+  --row-h: 44px;
+
+  color-scheme: light;
+}
+
+.dark {
+  --canvas: #0d0e10;
+  --surface: #141518;
+  --subtle: #18191d;
+  --muted: #1f2024;
+  --line: #25262b;
+  --line-strong: #32333a;
+  --fg: #ececee;
+  --fg-muted: #a3a5ad;
+  --fg-subtle: #878993; /* 4.5:1 or more on canvas, surface and muted (WCAG AA) */
+
+  --success: #3fb871;
+  --success-soft: rgb(63 184 113 / 0.13);
+  --warning: #e0a03a;
+  --warning-soft: rgb(224 160 58 / 0.13);
+  --danger: #f0605a;
+  --danger-soft: rgb(240 96 90 / 0.13);
+  --info: #6b9cf5;
+  --info-soft: rgb(107 156 245 / 0.13);
+
+  --shadow-sm: 0 1px 2px rgb(0 0 0 / 0.4);
+  --shadow-md: 0 1px 2px rgb(0 0 0 / 0.4), 0 8px 24px rgb(0 0 0 / 0.35);
+  --shadow-lg: 0 20px 56px rgb(0 0 0 / 0.55), 0 2px 8px rgb(0 0 0 / 0.4);
+  --overlay: rgb(0 0 0 / 0.55);
+
+  --series-1: #338ced;
+  --series-2: #e76624;
+  --series-3: #00a888;
+  --series-4: #d28e05;
+  --series-5: #e24d8b;
+  --chart-grid: #222327;
+  --chart-axis: #3a3b41;
+  color-scheme: dark;
+}
+
+[data-density='compact'] {
+  --row-h: 38px;
+}
+
+/* ---------------------------------------------------------------- accents */
+:root,
+[data-accent='indigo'] {
+  --accent: #4f46e5;
+  --accent-hover: #4338ca;
+  --accent-fg: #ffffff;
+}
+.dark,
+.dark[data-accent='indigo'] {
+  --accent: #7b7bf4;
+  --accent-hover: #8f8ff7;
+  --accent-fg: #0d0e10;
+}
+[data-accent='blue'] { --accent: #2563eb; --accent-hover: #1d4ed8; --accent-fg: #ffffff; }
+.dark[data-accent='blue'] { --accent: #5b93f2; --accent-hover: #74a5f5; --accent-fg: #0d0e10; }
+[data-accent='violet'] { --accent: #7c3aed; --accent-hover: #6d28d9; --accent-fg: #ffffff; }
+.dark[data-accent='violet'] { --accent: #a37ff5; --accent-hover: #b394f7; --accent-fg: #0d0e10; }
+[data-accent='emerald'] { --accent: #047857; --accent-hover: #065f46; --accent-fg: #ffffff; }
+.dark[data-accent='emerald'] { --accent: #34c08f; --accent-hover: #4fcf9f; --accent-fg: #0d0e10; }
+[data-accent='amber'] { --accent: #b45309; --accent-hover: #92400e; --accent-fg: #ffffff; }
+.dark[data-accent='amber'] { --accent: #eba341; --accent-hover: #f0b25c; --accent-fg: #0d0e10; }
+[data-accent='rose'] { --accent: #e11d48; --accent-hover: #be123c; --accent-fg: #ffffff; }
+.dark[data-accent='rose'] { --accent: #f26585; --accent-hover: #f57d98; --accent-fg: #0d0e10; }
+[data-accent='graphite'] { --accent: #27272a; --accent-hover: #3f3f46; --accent-fg: #ffffff; }
+.dark[data-accent='graphite'] { --accent: #e4e4e7; --accent-hover: #f4f4f5; --accent-fg: #0d0e10; }
+
+:root {
+  --accent-soft: color-mix(in oklab, var(--accent) 10%, transparent);
+  --accent-ring: color-mix(in oklab, var(--accent) 35%, transparent);
+}
+
+/* ------------------------------------------------- Tailwind theme mapping */
+@theme inline {
+  --font-sans: 'Inter Variable', 'Inter', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-mono: ui-monospace, 'SF Mono', 'JetBrains Mono', 'Cascadia Mono', Menlo, monospace;
+
+  --color-canvas: var(--canvas);
+  --color-surface: var(--surface);
+  --color-subtle: var(--subtle);
+  --color-muted: var(--muted);
+  --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
+  --color-fg: var(--fg);
+  --color-fg-muted: var(--fg-muted);
+  --color-fg-subtle: var(--fg-subtle);
+  --color-accent: var(--accent);
+  --color-accent-hover: var(--accent-hover);
+  --color-accent-fg: var(--accent-fg);
+  --color-accent-soft: var(--accent-soft);
+  --color-success: var(--success);
+  --color-success-soft: var(--success-soft);
+  --color-warning: var(--warning);
+  --color-warning-soft: var(--warning-soft);
+  --color-danger: var(--danger);
+  --color-danger-soft: var(--danger-soft);
+  --color-info: var(--info);
+  --color-info-soft: var(--info-soft);
+  --color-overlay: var(--overlay);
+
+  --shadow-sm: var(--shadow-sm);
+  --shadow-md: var(--shadow-md);
+  --shadow-lg: var(--shadow-lg);
+
+  --text-2xs: 0.6875rem;
+  --text-2xs--line-height: 1rem;
+
+  --animate-fade-in: fade-in 160ms cubic-bezier(0.2, 0.7, 0.2, 1);
+  --animate-pop-in: pop-in 180ms cubic-bezier(0.2, 0.7, 0.2, 1);
+  --animate-slide-in: slide-in 220ms cubic-bezier(0.2, 0.7, 0.2, 1);
+}
+
+@keyframes fade-in { from { opacity: 0 } to { opacity: 1 } }
+@keyframes pop-in { from { opacity: 0; transform: translateY(4px) scale(0.98) } to { opacity: 1; transform: none } }
+@keyframes slide-in { from { transform: translateX(16px); opacity: 0 } to { transform: none; opacity: 1 } }
+
+/* ------------------------------------------------------------------- base */
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    font-feature-settings: 'cv11', 'ss01';
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+    background: var(--canvas);
+    color: var(--fg);
+  }
+  body { font-size: 0.875rem; line-height: 1.45; }
+  *, ::before, ::after { border-color: var(--line); }
+  ::selection { background: var(--accent-soft); }
+  :focus-visible { outline: 2px solid var(--accent-ring); outline-offset: 2px; }
+  input, textarea, select, button { font: inherit; }
+  ::-webkit-scrollbar { width: 10px; height: 10px; }
+  ::-webkit-scrollbar-thumb { background: var(--line-strong); border-radius: 8px; border: 3px solid transparent; background-clip: content-box; }
+  ::-webkit-scrollbar-track { background: transparent; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, ::before, ::after { animation-duration: 1ms !important; transition-duration: 1ms !important; }
+}

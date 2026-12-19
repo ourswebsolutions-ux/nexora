@@ -1,0 +1,26 @@
+# Development database only: MySQL 8.4 on 127.0.0.1:3306.
+#   npm run db:up    (docker compose -p nexora-dev -f infra/docker/compose.dev.yml up -d)
+# Matches apps/server/.env.example. Development passwords only — never use these on a server.
+services:
+  mysql:
+    image: mysql:8.4
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: nexora-dev-root
+      MYSQL_DATABASE: nexora
+      MYSQL_USER: nexora
+      MYSQL_PASSWORD: nexora-dev-password
+      NEXORA_DEV: "1"
+    ports:
+      - "127.0.0.1:3306:3306"
+    volumes:
+      - mysql-dev:/var/lib/mysql
+      - ./mysql/nexora.cnf:/etc/mysql/conf.d/nexora.cnf:ro
+      - ./mysql/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -pnexora-dev-root --silent"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+volumes:
+  mysql-dev:

@@ -1,0 +1,48 @@
+# Caddy on the VPS: automatic HTTPS (Let's Encrypt), the static web app, and the api under /api.
+# NEXORA_DOMAIN is the address the owner opens, e.g. nexora.example.com or app.example.com. Its DNS
+# A/AAAA record must point at this server, and ports 80 and 443 must be open, before the first start.
+{
+	# Nothing may reconfigure Caddy through its admin port; restart the container instead.
+	admin off
+}
+
+{$NEXORA_DOMAIN} {
+	encode zstd gzip
+
+	log {
+		output stdout
+		format json
+	}
+
+	# Worker → api signalling stays on the private network.
+	@internal path /api/v1/internal/*
+	respond @internal 404
+
+	handle /api/* {
+		reverse_proxy api:4000 {
+			# Live updates (WebSocket) stay open for hours; Caddy handles the upgrade itself.
+			flush_interval -1
+		}
+	}
+
+	handle {
+		root * /srv
+		# Static export with trailing slashes: /orders/ → /orders/index.html
+		try_files {path} {path}/ {path}/index.html /404.html
+		file_server
+		header {
+			Strict-Transport-Security "max-age=31536000; includeSubDomains"
+			# Same policy as apps/server/src/core/web.ts (a test keeps them in step).
+			Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; media-src 'self' blob: https:; font-src 'self' data:; connect-src 'self' wss://{$NEXORA_DOMAIN} ipc: http://ipc.localhost; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'"
+			X-Content-Type-Options nosniff
+			Referrer-Policy no-referrer
+			X-Frame-Options DENY
+			Permissions-Policy "camera=(), microphone=(), geolocation=()"
+			-Server
+		}
+		@static path /_next/static/*
+		header @static Cache-Control "public, max-age=31536000, immutable"
+		@pages not path /_next/static/*
+		header @pages Cache-Control "no-cache"
+	}
+}

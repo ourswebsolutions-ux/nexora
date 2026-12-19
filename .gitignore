@@ -1,0 +1,23 @@
+node_modules/
+.next/
+out/
+dist/
+coverage/
+*.tsbuildinfo
+.env
+.env.*.local
+.DS_Store
+next-env.d.ts
+packages/db/src/generated/
+# Uploaded ad photos and videos (MEDIA_DIR)
+apps/server/data/
+# Local mode secrets and backups (infra/scripts/local.sh)
+.env.local
+infra/docker/backups/
+# Desktop build output and signing keys
+apps/desktop/src-tauri/target/
+apps/desktop/src-tauri/gen/schemas/
+*.key
+apps/desktop/src-tauri/tauri.updater.conf.json
+# Markdown docs and reports stay on this computer, not in the repository
+*.md

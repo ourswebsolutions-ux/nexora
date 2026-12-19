@@ -1,0 +1,34 @@
+{
+  "name": "nexora",
+  "private": true,
+  "version": "0.1.0",
+  "description": "NEXORA — e-commerce automation platform",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "dev:web": "npm run dev -w @nexora/web",
+    "dev:api": "npm run dev -w @nexora/server",
+    "dev:worker": "npm run dev:worker -w @nexora/server",
+    "db:up": "docker compose -p nexora-dev -f infra/docker/compose.dev.yml up -d || docker-compose -p nexora-dev -f infra/docker/compose.dev.yml up -d",
+    "db:down": "docker compose -p nexora-dev -f infra/docker/compose.dev.yml down || docker-compose -p nexora-dev -f infra/docker/compose.dev.yml down",
+    "db:start": "bash infra/scripts/local-mysql.sh start",
+    "db:stop": "bash infra/scripts/local-mysql.sh stop",
+    "db:status": "bash infra/scripts/local-mysql.sh status",
+    "db:migrate": "npm run migrate:deploy -w @nexora/db",
+    "cli": "npm run cli -w @nexora/server --",
+    "build": "npm run build -w @nexora/server && npm run build -w @nexora/web",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "lint": "npm run lint --workspaces --if-present",
+    "test": "npm run test --workspaces --if-present",
+    "check": "npm run typecheck && npm run lint && npm run test && npm run build"
+  },
+  "overrides": {
+    "effect": "3.22.6"
+  }
+}

@@ -1,0 +1,50 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "NEXORA",
+  "version": "0.1.0",
+  "identifier": "app.nexora.desktop",
+  "build": {
+    "beforeBuildCommand": "npm --prefix ../.. run build -w @nexora/web",
+    "frontendDist": "../../web/out"
+  },
+  "app": {
+    "windows": [],
+    "withGlobalTauri": false,
+    "security": {
+      "csp": {
+        "default-src": "'self'",
+        "script-src": "'self'",
+        "style-src": "'self' 'unsafe-inline'",
+        "img-src": "'self' data: blob:",
+        "font-src": "'self' data:",
+        "connect-src": "ipc: http://ipc.localhost",
+        "object-src": "'none'",
+        "base-uri": "'self'",
+        "form-action": "'self'",
+        "frame-src": "'none'"
+      },
+      "dangerousDisableAssetCspModification": ["style-src"],
+      "freezePrototype": false
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["deb", "appimage", "nsis", "msi", "dmg", "app"],
+    "category": "Business",
+    "shortDescription": "Run your store, ads and customer messages from one place.",
+    "longDescription": "The NEXORA desktop app connects to your NEXORA server, which runs around the clock, or to NEXORA on this computer, which runs only while the computer is on.",
+    "publisher": "NEXORA",
+    "copyright": "NEXORA",
+    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.ico"],
+    "linux": {
+      "deb": { "section": "utils" },
+      "appimage": { "bundleMediaFramework": false }
+    },
+    "windows": {
+      "nsis": { "installMode": "currentUser" }
+    },
+    "macOS": {
+      "minimumSystemVersion": "11.0"
+    }
+  }
+}

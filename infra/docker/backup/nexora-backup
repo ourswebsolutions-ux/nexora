@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+# One backup of NEXORA: both databases and the uploaded media, into $BACKUP_DIR.
+#   daily/    every backup, newest KEEP_DAILY kept (default 7)
+#   weekly/   Sundays (UTC), KEEP_WEEKLY (4)      monthly/  the 1st, KEEP_MONTHLY (6)
+# Each dump is checked (gzip intact, MySQL's "Dump completed" line present) before it counts.
+# The result is written to the app database (SystemSetting backup.last), so Settings → System shows it.
+# The master key (NEXORA_MASTER_KEY) is never in a backup: keep it separately.
+# With BACKUP_AGE_RECIPIENT (an age public key, age1…), every file is encrypted with age after it is
+# checked, and only the encrypted .age file is kept: right for copies that leave the server. Restoring
+# then needs the matching private key (infra/scripts/restore.sh, AGE_IDENTITY).
+#
+# Environment: MYSQL_PWD (required), MYSQL_HOST (mysql), MYSQL_PORT (3306), MYSQL_USER (root),
+# BACKUP_DIR (/backups), MEDIA_DIR (/media), BACKUP_DATABASES ("nexora nexora_jobs"), BACKUP_LABEL,
+# BACKUP_AGE_RECIPIENT.
+set -euo pipefail
+: "${MYSQL_PWD:?MYSQL_PWD is required}"
+export MYSQL_PWD
+host="${MYSQL_HOST:-mysql}" port="${MYSQL_PORT:-3306}" user="${MYSQL_USER:-root}"
+dir="${BACKUP_DIR:-/backups}" media="${MEDIA_DIR:-/media}"
+dbs="${BACKUP_DATABASES:-nexora nexora_jobs}"
+app_db="${dbs%% *}"
+stamp="$(date -u +%Y%m%dT%H%M%SZ)${BACKUP_LABEL:+-$BACKUP_LABEL}"
+umask 077
+mkdir -p "$dir/daily" "$dir/weekly" "$dir/monthly"
+trap 'rm -f "$dir"/daily/*.tmp "$dir"/daily/*.age.tmp' EXIT
+recipient="${BACKUP_AGE_RECIPIENT:-}"
+if [ -n "$recipient" ]; then
+  command -v age >/dev/null || { echo "BACKUP FAILED: BACKUP_AGE_RECIPIENT is set but age isn't installed" >&2; exit 1; }
+  case "$recipient" in age1*) ;; *) echo "BACKUP FAILED: BACKUP_AGE_RECIPIENT must be an age public key (age1…)" >&2; exit 1 ;; esac
+fi
+
+mysql_() { mysql -h"$host" -P"$port" -u"$user" --protocol=TCP "$@"; }
+
+record() { # ok, detail: written into the app database; a failure here never hides the backup result
+  local ok="$1" detail="${2//\'/\'\'}" bytes="${3:-0}"
+  mysql_ "$app_db" -e "INSERT INTO SystemSetting (\`key\`, value, updatedAt) VALUES ('backup.last', JSON_OBJECT('at', '$(date -u +%Y-%m-%dT%H:%M:%SZ)', 'ok', $ok, 'stamp', '$stamp', 'bytes', $bytes, 'detail', '$detail'), NOW(3)) ON DUPLICATE KEY UPDATE value = VALUES(value), updatedAt = VALUES(updatedAt)" 2>/dev/null \
+    || echo "note: couldn't record the result in $app_db" >&2
+}
+fail() { echo "BACKUP FAILED: $1" >&2; record false "$1"; exit 1; }
+
+keep() { # a checked file: encrypted when a recipient is set, then counted
+  local f="$1"
+  if [ -n "$recipient" ]; then
+    age -r "$recipient" -o "$f.age.tmp" "$f" || fail "couldn't encrypt $(basename "$f")"
+    mv "$f.age.tmp" "$f.age"
+    rm -f "$f"
+    f="$f.age"
+  fi
+  files+=("$f")
+}
+
+files=()
+for db in $dbs; do
+  out="$dir/daily/$db-$stamp.sql.gz"
+  mysqldump -h"$host" -P"$port" -u"$user" --protocol=TCP --single-transaction --quick --routines --triggers --events \
+    --set-gtid-purged=OFF --no-tablespaces --databases "$db" | gzip -6 > "$out.tmp" || fail "mysqldump of $db failed"
+  gzip -t "$out.tmp" || fail "the dump of $db is damaged"
+  gzip -dc "$out.tmp" | tail -n 1 | grep -q '^-- Dump completed' || fail "the dump of $db is incomplete"
+  mv "$out.tmp" "$out"
+  keep "$out"
+done
+
+if [ -d "$media" ] && [ -n "$(ls -A "$media" 2>/dev/null)" ]; then
+  out="$dir/daily/media-$stamp.tar.gz"
+  tar -C "$media" -czf "$out.tmp" . || fail "couldn't pack the uploaded media"
+  mv "$out.tmp" "$out"
+  keep "$out"
+fi
+
+[ "$(date -u +%u)" = "7" ] && cp -p "${files[@]}" "$dir/weekly/"
+[ "$(date -u +%d)" = "01" ] && cp -p "${files[@]}" "$dir/monthly/"
+
+prune() { # keep the newest N backups per kind in a folder
+  local folder="$1" keep="$2" kind
+  for kind in $dbs media; do
+    { ls -1t "$folder/$kind"-*.gz "$folder/$kind"-*.gz.age 2>/dev/null || true; } | tail -n +"$((keep + 1))" | xargs -r rm -f
+  done
+}
+prune "$dir/daily" "${KEEP_DAILY:-7}"
+prune "$dir/weekly" "${KEEP_WEEKLY:-4}"
+prune "$dir/monthly" "${KEEP_MONTHLY:-6}"
+
+bytes=$(du -cb "${files[@]}" | tail -n 1 | cut -f1)
+date -u +%s > "$dir/.last-success"
+record true "${#files[@]} files" "$bytes"
+printf 'backed up %s\n' "${files[@]}"

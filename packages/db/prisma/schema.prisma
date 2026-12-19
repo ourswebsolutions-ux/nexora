@@ -1,0 +1,1218 @@
+// NEXORA database schema — MySQL 8.4 LTS (docs/ARCHITECTURE.md §2.3.1, §3).
+//
+// Conventions:
+// - Primary keys: UUIDv7 (time-ordered, friendly to InnoDB's clustered index) in CHAR(36).
+// - Every business-owned table has `businessId`; unique constraints include it (§2.4).
+// - Times: DATETIME(3), always UTC. Money: DECIMAL(14,2) + the business currency.
+// - Indexed text: VARCHAR(191). Secrets: binary ciphertext from @nexora/vault, never plaintext.
+// - Case-sensitive identifiers (tokens, session keys) are stored as binary.
+// - Tables marked "Phase 3+" are prepared structures: their columns are extended with additive
+//   (expand → migrate → contract) migrations when those modules are built.
+
+generator client {
+  provider     = "prisma-client"
+  output       = "../src/generated"
+  moduleFormat = "esm"
+}
+
+datasource db {
+  provider = "mysql"
+}
+
+// ======================================================================= identity
+
+model Business {
+  id           String   @id @default(uuid(7)) @db.Char(36)
+  name         String   @db.VarChar(120)
+  currency     String   @db.Char(3)
+  timezone     String   @db.VarChar(64)
+  country      String   @db.Char(2)
+  supportEmail String   @default("") @db.VarChar(191)
+  supportPhone String   @default("") @db.VarChar(40)
+  website      String   @default("") @db.VarChar(200)
+  createdAt    DateTime @default(now()) @db.DateTime(3)
+  updatedAt    DateTime @updatedAt @db.DateTime(3)
+
+  users            User[]
+  settings         BusinessSetting[]
+  integrations     Integration[]
+  automations      AutomationSetting[]
+  automationRuns   AutomationRun[]
+  approvals        Approval[]
+  notifications    Notification[]
+  ownerAlerts      OwnerNotificationLog[]
+  auditLogs        AuditLog[]
+  activity         ActivityLog[]
+  domainEvents     DomainEvent[]
+  knowledge        KnowledgeItem[]
+  aiUsage          AiUsage[]
+  stores           Store[]
+  products         Product[]
+  customers        Customer[]
+  orders           Order[]
+  channels         Channel[]
+  contacts         Contact[]
+  contactIds       ContactIdentity[]
+  conversations    Conversation[]
+  messages         Message[]
+  templates        MessageTemplate[]
+  adAccounts       MetaAdAccount[]
+  campaigns        Campaign[]
+  insights         InsightDaily[]
+  adActions        AdAction[]
+  mediaAssets      MediaAsset[]
+  costRules        CostRule[]
+  integrationLogs  IntegrationLog[]
+  webhookEvents    WebhookEvent[]
+  automationEvents AutomationEvent[]
+  automationSteps  AutomationStep[]
+  workflows        Workflow[]
+  expenses         Expense[]
+  assistantThreads AssistantThread[]
+  reports          Report[]
+  workerRequests   WorkerRequest[]
+}
+
+/// Roles are permission sets (apps/server auth/permissions.ts). v1 has only OWNER (decision D1);
+/// staff roles are added here later without a table change.
+enum Role {
+  OWNER
+}
+
+model User {
+  id                String    @id @default(uuid(7)) @db.Char(36)
+  businessId        String    @db.Char(36)
+  email             String    @unique @db.VarChar(191)
+  name              String    @db.VarChar(120)
+  passwordHash      String    @db.VarChar(255)
+  role              Role      @default(OWNER)
+  /// Consecutive failed sign-ins; reset on success. Drives the temporary lockout.
+  failedLogins      Int       @default(0)
+  lockedUntil       DateTime? @db.DateTime(3)
+  passwordChangedAt DateTime  @default(now()) @db.DateTime(3)
+  /// Appearance preferences (theme, accent, …) — personal, so they live on the user.
+  preferences       Json?
+  createdAt         DateTime  @default(now()) @db.DateTime(3)
+  updatedAt         DateTime  @updatedAt @db.DateTime(3)
+
+  business         Business             @relation(fields: [businessId], references: [id])
+  sessions         Session[]
+  resetTokens      PasswordResetToken[]
+  auditLogs        AuditLog[]
+  approvals        Approval[]
+  assistantThreads AssistantThread[]
+
+  @@index([businessId])
+}
+
+model Session {
+  id         String    @id @default(uuid(7)) @db.Char(36)
+  userId     String    @db.Char(36)
+  /// SHA-256 of the random cookie token. The token itself is never stored.
+  tokenHash  Bytes     @unique @db.Binary(32)
+  userAgent  String    @default("") @db.VarChar(255)
+  ip         String    @default("") @db.VarChar(45)
+  createdAt  DateTime  @default(now()) @db.DateTime(3)
+  lastSeenAt DateTime  @default(now()) @db.DateTime(3)
+  /// Absolute expiry; idle expiry is computed from lastSeenAt.
+  expiresAt  DateTime  @db.DateTime(3)
+  revokedAt  DateTime? @db.DateTime(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, revokedAt])
+  @@index([expiresAt])
+}
+
+model PasswordResetToken {
+  id          String    @id @default(uuid(7)) @db.Char(36)
+  userId      String    @db.Char(36)
+  tokenHash   Bytes     @unique @db.Binary(32)
+  expiresAt   DateTime  @db.DateTime(3)
+  usedAt      DateTime? @db.DateTime(3)
+  createdAt   DateTime  @default(now()) @db.DateTime(3)
+  requestedIp String    @default("") @db.VarChar(45)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+/// Fixed-window counters for rate limits that must survive restarts (sign-in, password reset).
+model RateLimitBucket {
+  key         String   @id @db.VarChar(191)
+  count       Int
+  windowStart DateTime @db.DateTime(3)
+
+  @@index([windowStart])
+}
+
+/// Install-wide values (not per business): setup completion, schema notes.
+model SystemSetting {
+  key       String   @id @db.VarChar(64)
+  value     Json
+  updatedAt DateTime @updatedAt @db.DateTime(3)
+}
+
+/// Per-business settings documents, validated by the matching Zod schema in @nexora/shared on
+/// every read and write: whatsapp.routing, notifications.owner, ai.support, ads.spendGuard.
+model BusinessSetting {
+  businessId String   @db.Char(36)
+  key        String   @db.VarChar(64)
+  value      Json
+  updatedAt  DateTime @updatedAt @db.DateTime(3)
+
+  business Business @relation(fields: [businessId], references: [id])
+
+  @@id([businessId, key])
+}
+
+model AuditLog {
+  id         String   @id @default(uuid(7)) @db.Char(36)
+  businessId String?  @db.Char(36)
+  userId     String?  @db.Char(36)
+  /// e.g. auth.login, auth.login_failed, credentials.replaced, integration.disconnected
+  action     String   @db.VarChar(64)
+  target     String?  @db.VarChar(191)
+  ip         String   @default("") @db.VarChar(45)
+  userAgent  String   @default("") @db.VarChar(255)
+  /// Non-secret details only. Credential values and hints are never written here.
+  meta       Json?
+  createdAt  DateTime @default(now()) @db.DateTime(3)
+
+  business Business? @relation(fields: [businessId], references: [id])
+  user     User?     @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([businessId, createdAt])
+  @@index([action, createdAt])
+}
+
+/// The business activity feed (dashboard "Recent activity"). Written by modules from Phase 3.
+model ActivityLog {
+  id         String   @id @default(uuid(7)) @db.Char(36)
+  businessId String   @db.Char(36)
+  kind       String   @db.VarChar(16)
+  title      String   @db.VarChar(255)
+  detail     String?  @db.VarChar(500)
+  amount     Decimal? @db.Decimal(14, 2)
+  tone       String   @default("neutral") @db.VarChar(16)
+  href       String?  @db.VarChar(255)
+  at         DateTime @default(now()) @db.DateTime(3)
+
+  business Business @relation(fields: [businessId], references: [id])
+
+  @@index([businessId, at])
+}
+
+/// Transactional outbox for real-time updates (§2.3.3). Auto-increment id = delivery cursor.
+model DomainEvent {
+  id         BigInt   @id @default(autoincrement())
+  businessId String   @db.Char(36)
+  type       String   @db.VarChar(64)
+  payload    Json
+  createdAt  DateTime @default(now()) @db.DateTime(3)
+
+  business Business @relation(fields: [businessId], references: [id])
+
+  @@index([createdAt])
+}
+
+// =================================================================== integrations
+
+enum IntegrationStatus {
+  connected
+  disconnected
+  error
+  connecting
+  /// Keys saved but not yet checked with the provider (all of Phase 2).
+  unverified
+}
+
+model Integration {
+  id         String            @id @default(uuid(7)) @db.Char(36)
+  businessId String            @db.Char(36)
+  /// IntegrationKind from @nexora/shared (shopify, meta_ads, wa_baileys, wa_cloud, …)
+  kind       String            @db.VarChar(32)
+  status     IntegrationStatus @default(disconnected)
+  enabled    Boolean           @default(false)
+  account    String?           @db.VarChar(191)
+  /// Non-secret values only (store domain, IDs, chosen model).
+  settings   Json
+  lastSyncAt DateTime?         @db.DateTime(3)
+  lastError  String?           @db.VarChar(500)
+  /// When NEXORA last checked the connection with the provider (Phase 3).
+  checkedAt  DateTime?         @db.DateTime(3)
+  /// Provider facts learned when checking: granted permissions, shop name, webhook registration,
+  /// sync cursors and plain-language warnings. Never secrets.
+  meta       Json?
+  createdAt  DateTime          @default(now()) @db.DateTime(3)
+  updatedAt  DateTime          @updatedAt @db.DateTime(3)
+
+  business    Business     @relation(fields: [businessId], references: [id])
+  credentials Credential[]
+
+  @@unique([businessId, kind])
+}
+
+model Credential {
+  id            String    @id @default(uuid(7)) @db.Char(36)
+  integrationId String    @db.Char(36)
+  name          String    @db.VarChar(64)
+  /// @nexora/vault ciphertext, bound to "<businessId>/<kind>/<name>".
+  ciphertext    Bytes     @db.Blob
+  keyVersion    Int       @db.UnsignedTinyInt
+  /// Last 4 characters (long secrets only) — the only part ever returned.
+  hint          String?   @db.VarChar(8)
+  /// Set for short-lived tokens NEXORA obtains itself (e.g. Shopify's 24-hour token).
+  expiresAt     DateTime? @db.DateTime(3)
+  createdAt     DateTime  @default(now()) @db.DateTime(3)
+  updatedAt     DateTime  @updatedAt @db.DateTime(3)
+
+  integration Integration @relation(fields: [integrationId], references: [id], onDelete: Cascade)
+
+  @@unique([integrationId, name])
+}
+
+/// One call to a provider (or one received webhook): what happened, how long it took, whether it
+/// worked. Plain text only — never tokens, payloads or customer data.
+model IntegrationLog {
+  id         String   @id @default(uuid(7)) @db.Char(36)
+  businessId String   @db.Char(36)
+  kind       String   @db.VarChar(32)
+  action     String   @db.VarChar(64)
+  ok         Boolean
+  httpStatus Int?     @db.SmallInt
+  durationMs Int
+  message    String   @default("") @db.VarChar(500)
+  at         DateTime @default(now()) @db.DateTime(3)
+
+  business Business @relation(fields: [businessId], references: [id])
+
+  @@index([businessId, kind, at])
+  @@index([at])
+}
+
+enum WebhookStatus {
+  received
+  processed
+  failed
+  ignored
+}
+
+/// Every verified webhook delivery, stored before it is processed. The unique (provider, dedupeKey)
+/// makes a repeated delivery a no-op, and the row is the event's history and retry state.
+model WebhookEvent {
+  id          String        @id @default(uuid(7)) @db.Char(36)
+  businessId  String?       @db.Char(36)
+  provider    String        @db.VarChar(16)
+  topic       String        @db.VarChar(64)
+  /// Provider delivery id (Shopify X-Shopify-Webhook-Id, Meta entry/message id).
+  dedupeKey   String        @db.VarChar(191)
+  status      WebhookStatus @default(received)
+  attempts    Int           @default(0)
+  payload     Json
+  error       String?       @db.VarChar(1000)
+  receivedAt  DateTime      @default(now()) @db.DateTime(3)
+  processedAt DateTime?     @db.DateTime(3)
+
+  business Business? @relation(fields: [businessId], references: [id])
+
+  @@unique([provider, dedupeKey])
+  @@index([status, receivedAt])
+  @@index([businessId, receivedAt])
+}
+
+// ==================================================================== automations
+
+model AutomationSetting {
+  businessId String    @db.Char(36)
+  /// Catalog key from @nexora/shared AUTOMATIONS.
+  key        String    @db.VarChar(64)
+  enabled    Boolean
+  config     Json
+  /// Paused: nothing new starts and scheduled steps wait; resuming continues them.
+  pausedAt   DateTime? @db.DateTime(3)
+  updatedAt  DateTime  @updatedAt @db.DateTime(3)
+
+  business Business @relation(fields: [businessId], references: [id])
+
+  @@id([businessId, key])
+}
+
+enum RunStatus {
+  pending
+  running
+  succeeded
+  failed
+  skipped
+  waiting_approval
+  cancelled
+}
+
+/// One execution of an automation step. `idempotencyKey` is written BEFORE the external call:
+/// the second layer of duplicate protection (§2.3.2).
+model AutomationRun {
+  id             String    @id @default(uuid(7)) @db.Char(36)
+  businessId     String    @db.Char(36)
+  key            String    @db.VarChar(64)
+  idempotencyKey String    @db.VarChar(191)
+  status         RunStatus @default(pending)
+  attempts       Int       @default(0)
+  /// Set for runs of an owner-built workflow (key is then "workflow:<id>").
+  workflowId     String?   @db.Char(36)
+  /// The event that started the run (AutomationEvent.id), when it came from one.
+  eventId        String?   @db.Char(36)
+  /// When the next planned step is due (scheduled runs).
+  nextStepAt     DateTime? @db.DateTime(3)
+  summary        String    @default("") @db.VarChar(255)
+  detail         String?   @db.VarChar(1000)
+  input          Json?
+  output         Json?
+  error          String?   @db.Text
+  startedAt      DateTime? @db.DateTime(3)
+  finishedAt     DateTime? @db.DateTime(3)
+  createdAt      DateTime  @default(now()) @db.DateTime(3)
+
+  business Business         @relation(fields: [businessId], references: [id])
+  steps    AutomationStep[]
+
+  @@unique([businessId, idempotencyKey])
+  @@index([businessId, createdAt])
+  @@index([businessId, key, createdAt])
+  @@index([businessId, status, createdAt])
+}
+
+enum ApprovalStatus {
+  pending
+  approved
+  rejected
+  blocked
+  executed
+  expired
+}
+
+/// Things waiting for the owner (ad changes, new campaigns). Phase 3+.
+model Approval {
+  id          String         @id @default(uuid(7)) @db.Char(36)
+  businessId  String         @db.Char(36)
+  kind        String         @db.VarChar(32)
+  payload     Json
+  status      ApprovalStatus @default(pending)
+  reason      String?        @db.VarChar(500)
+  decidedById String?        @db.Char(36)
+  decidedAt   DateTime?      @db.DateTime(3)
+  createdAt   DateTime       @default(now()) @db.DateTime(3)
+
+  business  Business   @relation(fields: [businessId], references: [id])
+  decidedBy User?      @relation(fields: [decidedById], references: [id], onDelete: SetNull)
+  adActions AdAction[]
+
+  @@index([businessId, status, createdAt])
+}
+
+// ================================================================== notifications
+
+model Notification {
+  id         String    @id @default(uuid(7)) @db.Char(36)
+  businessId String    @db.Char(36)
+  event      String    @db.VarChar(32)
+  title      String    @db.VarChar(191)
+  body       String    @db.VarChar(1000)
+  href       String?   @db.VarChar(255)
+  readAt     DateTime? @db.DateTime(3)
+  createdAt  DateTime  @default(now()) @db.DateTime(3)
+
+  business Business @relation(fields: [businessId], references: [id])
+
+  @@index([businessId, createdAt])
+  @@index([businessId, readAt])
+}
+
+/// WhatsApp alerts sent to the owner; dedupKey stops the same alert twice. Phase 3+.
+model OwnerNotificationLog {
+  id         String   @id @default(uuid(7)) @db.Char(36)
+  businessId String   @db.Char(36)
+  dedupKey   String   @db.VarChar(191)
+  event      String   @db.VarChar(32)
+  status     String   @db.VarChar(16)
+  createdAt  DateTime @default(now()) @db.DateTime(3)
+
+  business Business @relation(fields: [businessId], references: [id])
+
+  @@unique([businessId, dedupKey])
+}
+
+// ============================================================================ AI
+
+enum KnowledgeKind {
+  business
+  faq
+  policy
+  shipping
+  payment
+  product
+  support
+  document
+}
+
+model KnowledgeItem {
+  id         String        @id @default(uuid(7)) @db.Char(36)
+  businessId String        @db.Char(36)
+  kind       KnowledgeKind
+  title      String        @db.VarChar(160)
+  content    String        @db.MediumText
+  /// manual: typed by the owner · document: text taken from an uploaded file (fileName).
+  source     String        @default("manual") @db.VarChar(16)
+  fileName   String?       @db.VarChar(191)
+  /// Off: kept, but the AI doesn't use it.
+  enabled    Boolean       @default(true)
+  createdAt  DateTime      @default(now()) @db.DateTime(3)
+  updatedAt  DateTime      @updatedAt @db.DateTime(3)
+
+  business Business @relation(fields: [businessId], references: [id])
+
+  @@index([businessId, updatedAt])
+}
+
+/// One call to an AI provider: tokens, estimated cost, duration and outcome. Never the text of the
+/// request or the answer.
+model AiUsage {
+  id           String   @id @default(uuid(7)) @db.Char(36)
+  businessId   String   @db.Char(36)
+  provider     String   @db.VarChar(16)
+  model        String   @db.VarChar(64)
+  purpose      String   @db.VarChar(32)
+  inputTokens  Int
+  outputTokens Int
+  /// Part of inputTokens the provider read from its cache (cheaper).
+  cachedTokens Int      @default(0)
+  /// Estimated from the price list at the time of the call, in US dollars; null = price unknown.
+  costUsd      Decimal? @db.Decimal(12, 6)
+  ok           Boolean  @default(true)
+  /// auth | permission | rate_limited | quota | unavailable | invalid | refused | network …
+  errorKind    String?  @db.VarChar(16)
+  error        String?  @db.VarChar(300)
+  latencyMs    Int      @default(0)
+  /// Answered by the second provider because the preferred one failed.
+  fallback     Boolean  @default(false)
+  createdAt    DateTime @default(now()) @db.DateTime(3)
+
+  business Business @relation(fields: [businessId], references: [id])
+
+  @@index([businessId, createdAt])
+  @@index([businessId, ok, createdAt])
+}
+
+/// The owner's conversations with the AI business assistant.
+model AssistantThread {
+  id         String   @id @default(uuid(7)) @db.Char(36)
+  businessId String   @db.Char(36)
+  userId     String   @db.Char(36)
+  title      String   @db.VarChar(120)
+  createdAt  DateTime @default(now()) @db.DateTime(3)
+  updatedAt  DateTime @updatedAt @db.DateTime(3)
+
+  business Business           @relation(fields: [businessId], references: [id])
+  user     User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  messages AssistantMessage[]
+
+  @@index([businessId, userId, updatedAt])
+}
+
+model AssistantMessage {
+  id        String   @id @default(uuid(7)) @db.Char(36)
+  threadId  String   @db.Char(36)
+  /// owner | assistant
+  role      String   @db.VarChar(16)
+  text      String   @db.Text
+  /// Assistant answers: which records were looked up, whether the figures were verified, the model.
+  data      Json?
+  createdAt DateTime @default(now()) @db.DateTime(3)
+
+  thread AssistantThread @relation(fields: [threadId], references: [id], onDelete: Cascade)
+
+  @@index([threadId, createdAt])
+}
+
+/// A saved report or set of insights: the figures as they were, the observations made from them
+/// and, kept apart, what the AI wrote.
+model Report {
+  id         String   @id @default(uuid(7)) @db.Char(36)
+  businessId String   @db.Char(36)
+  /// daily | weekly | monthly | sales | advertising | profit | support | insights
+  kind       String   @db.VarChar(16)
+  title      String   @db.VarChar(160)
+  fromDay    DateTime @db.Date
+  toDay      DateTime @db.Date
+  data       Json
+  /// owner | schedule
+  createdBy  String   @default("owner") @db.VarChar(16)
+  createdAt  DateTime @default(now()) @db.DateTime(3)
+
+  business Business @relation(fields: [businessId], references: [id])
+
+  @@index([businessId, kind, createdAt])
+  @@index([businessId, createdAt])
+}
+
+/// Work only the worker can do for the api (it holds the linked WhatsApp connections): the api
+/// writes a request, the worker answers it. Short-lived; removed by the cleanup job.
+model WorkerRequest {
+  id         String    @id @default(uuid(7)) @db.Char(36)
+  businessId String    @db.Char(36)
+  kind       String    @db.VarChar(32)
+  payload    Json
+  /// pending | running | done | failed | expired
+  status     String    @default("pending") @db.VarChar(16)
+  result     Json?
+  createdAt  DateTime  @default(now()) @db.DateTime(3)
+  finishedAt DateTime? @db.DateTime(3)
+
+  business Business @relation(fields: [businessId], references: [id])
+
+  @@index([status, createdAt])
+}
+
+// ====================================================================== commerce
+// Phase 3+ (Shopify).
+
+model Store {
+  id         String   @id @default(uuid(7)) @db.Char(36)
+  businessId String   @db.Char(36)
+  domain     String   @db.VarChar(191)
+  name       String   @default("") @db.VarChar(191)
+  /// The store's public address (primary domain), for product links in ads.
+  url        String   @default("") @db.VarChar(255)
+  currency   String   @db.Char(3)
+  timezone   String   @default("") @db.VarChar(64)
+  createdAt  DateTime @default(now()) @db.DateTime(3)
+
+  business  Business   @relation(fields: [businessId], references: [id])
+  products  Product[]
+  customers Customer[]
+  orders    Order[]
+
+  @@unique([businessId, domain])
+}
+
+model Product {
+  id               String    @id @default(uuid(7)) @db.Char(36)
+  businessId       String    @db.Char(36)
+  storeId          String    @db.Char(36)
+  shopifyId        String    @db.VarChar(32)
+  title            String    @db.VarChar(255)
+  status           String    @db.VarChar(16)
+  imageUrl         String?   @db.VarChar(500)
+  handle           String?   @db.VarChar(255)
+  /// Plain-text description from the store, for answering product questions.
+  description      String?   @db.Text
+  productType      String    @default("") @db.VarChar(120)
+  /// Public product page (null when the product isn't on the online store).
+  url              String?   @db.VarChar(500)
+  /// Shopify's own updatedAt: an older copy (late webhook) never overwrites a newer one.
+  shopifyUpdatedAt DateTime? @db.DateTime(3)
+  updatedAt        DateTime  @updatedAt @db.DateTime(3)
+
+  business Business  @relation(fields: [businessId], references: [id])
+  store    Store     @relation(fields: [storeId], references: [id])
+  variants Variant[]
+
+  @@unique([storeId, shopifyId])
+  @@index([businessId])
+}
+
+model Variant {
+  id              String   @id @default(uuid(7)) @db.Char(36)
+  productId       String   @db.Char(36)
+  shopifyId       String   @db.VarChar(32)
+  title           String   @db.VarChar(255)
+  sku             String?  @db.VarChar(100)
+  price           Decimal  @db.Decimal(14, 2)
+  /// From Shopify "cost per item"; null = unknown (profit then shows as estimated).
+  unitCost        Decimal? @db.Decimal(14, 2)
+  /// Cost the owner entered in NEXORA; used only while the store has none.
+  ownerCost       Decimal? @db.Decimal(14, 2)
+  available       Int?
+  /// Shopify InventoryItem id, to apply inventory_levels/update webhooks.
+  inventoryItemId String?  @db.VarChar(32)
+  updatedAt       DateTime @updatedAt @db.DateTime(3)
+
+  product    Product     @relation(fields: [productId], references: [id], onDelete: Cascade)
+  orderItems OrderItem[]
+
+  @@unique([productId, shopifyId])
+  @@index([inventoryItemId])
+}
+
+model Customer {
+  id         String   @id @default(uuid(7)) @db.Char(36)
+  businessId String   @db.Char(36)
+  storeId    String?  @db.Char(36)
+  shopifyId  String?  @db.VarChar(32)
+  name       String   @db.VarChar(191)
+  email      String?  @db.VarChar(191)
+  /// E.164 digits, for matching orders to WhatsApp conversations.
+  phone      String?  @db.VarChar(32)
+  createdAt  DateTime @default(now()) @db.DateTime(3)
+
+  business Business  @relation(fields: [businessId], references: [id])
+  store    Store?    @relation(fields: [storeId], references: [id])
+  orders   Order[]
+  contacts Contact[]
+
+  @@unique([storeId, shopifyId])
+  @@index([businessId, phone])
+  @@index([businessId, email])
+}
+
+enum PaymentMethod {
+  paid
+  cod
+}
+
+enum ConfirmationStatus {
+  pending
+  awaiting_reply
+  confirmed
+  cancelled
+  no_response
+}
+
+enum FulfillmentStatus {
+  unfulfilled
+  label_created
+  fulfilled
+  in_transit
+  delivered
+  returned
+}
+
+enum RiskLevel {
+  low
+  medium
+  high
+}
+
+model Order {
+  id               String             @id @default(uuid(7)) @db.Char(36)
+  businessId       String             @db.Char(36)
+  storeId          String             @db.Char(36)
+  shopifyId        String             @db.VarChar(32)
+  number           String             @db.VarChar(32)
+  customerId       String?            @db.Char(36)
+  currency         String             @db.Char(3)
+  subtotal         Decimal            @db.Decimal(14, 2)
+  shipping         Decimal            @db.Decimal(14, 2)
+  total            Decimal            @db.Decimal(14, 2)
+  /// Tax still owed after refunds, and money given back. Null: not known yet (synced by an older version).
+  tax              Decimal?           @db.Decimal(14, 2)
+  refunded         Decimal?           @db.Decimal(14, 2)
+  paymentMethod    PaymentMethod
+  /// Shopify's payment state as shown in its admin (PAID, PENDING, REFUNDED, …).
+  financialStatus  String             @default("") @db.VarChar(32)
+  /// Contact details on the order itself (they may differ from the customer record).
+  email            String?            @db.VarChar(191)
+  phone            String?            @db.VarChar(32)
+  customerName     String             @default("") @db.VarChar(191)
+  itemsCount       Int                @default(0)
+  isTest           Boolean            @default(false)
+  cancelledAt      DateTime?          @db.DateTime(3)
+  shopifyUpdatedAt DateTime?          @db.DateTime(3)
+  confirmation     ConfirmationStatus @default(pending)
+  fulfillment      FulfillmentStatus  @default(unfulfilled)
+  risk             RiskLevel          @default(low)
+  isDuplicate      Boolean            @default(false)
+  isSuspicious     Boolean            @default(false)
+  addressChanged   Boolean            @default(false)
+  duplicateOfId    String?            @db.Char(36)
+  shippingAddress  Json
+  placedAt         DateTime           @db.DateTime(3)
+  createdAt        DateTime           @default(now()) @db.DateTime(3)
+  updatedAt        DateTime           @updatedAt @db.DateTime(3)
+
+  business      Business       @relation(fields: [businessId], references: [id])
+  store         Store          @relation(fields: [storeId], references: [id])
+  customer      Customer?      @relation(fields: [customerId], references: [id])
+  duplicateOf   Order?         @relation("Duplicates", fields: [duplicateOfId], references: [id], onDelete: SetNull)
+  duplicates    Order[]        @relation("Duplicates")
+  items         OrderItem[]
+  events        OrderEvent[]
+  fulfillments  Fulfillment[]
+  conversations Conversation[]
+
+  @@unique([storeId, shopifyId])
+  @@index([businessId, placedAt])
+  @@index([businessId, confirmation, placedAt])
+}
+
+model OrderItem {
+  id              String   @id @default(uuid(7)) @db.Char(36)
+  orderId         String   @db.Char(36)
+  variantId       String?  @db.Char(36)
+  title           String   @db.VarChar(255)
+  variantTitle    String?  @db.VarChar(255)
+  sku             String?  @db.VarChar(100)
+  quantity        Int
+  /// Units left after refunds and removals; null: not known yet.
+  currentQuantity Int?
+  unitPrice       Decimal  @db.Decimal(14, 2)
+  /// Cost captured when the order arrived, so later cost edits don't rewrite history.
+  unitCost        Decimal? @db.Decimal(14, 2)
+
+  order   Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  variant Variant? @relation(fields: [variantId], references: [id], onDelete: SetNull)
+}
+
+model OrderEvent {
+  id      String   @id @default(uuid(7)) @db.Char(36)
+  orderId String   @db.Char(36)
+  kind    String   @db.VarChar(32)
+  text    String   @db.VarChar(500)
+  at      DateTime @default(now()) @db.DateTime(3)
+
+  order Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  @@index([orderId, at])
+}
+
+model Fulfillment {
+  id             String            @id @default(uuid(7)) @db.Char(36)
+  orderId        String            @db.Char(36)
+  status         FulfillmentStatus
+  carrier        String?           @db.VarChar(64)
+  trackingNumber String?           @db.VarChar(100)
+  trackingUrl    String?           @db.VarChar(500)
+  updatedAt      DateTime          @updatedAt @db.DateTime(3)
+
+  order Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
+}
+
+/// A cost of running the business the owner records (rent, packaging, software…).
+model Expense {
+  id         String    @id @default(uuid(7)) @db.Char(36)
+  businessId String    @db.Char(36)
+  label      String    @db.VarChar(120)
+  category   String    @db.VarChar(32)
+  /// In the business currency.
+  amount     Decimal   @db.Decimal(14, 2)
+  /// once: counted on startsOn · monthly: spread evenly over the days of each month from startsOn.
+  repeats    String    @default("once") @db.VarChar(8)
+  startsOn   DateTime  @db.Date
+  endsOn     DateTime? @db.Date
+  createdAt  DateTime  @default(now()) @db.DateTime(3)
+  updatedAt  DateTime  @updatedAt @db.DateTime(3)
+
+  business Business @relation(fields: [businessId], references: [id])
+
+  @@index([businessId, startsOn])
+}
+
+/// Shipping, COD and payment fees per order, used for net profit.
+enum CostKind {
+  shipping
+  cod_fee
+  payment_fee
+  other
+}
+
+model CostRule {
+  id         String   @id @default(uuid(7)) @db.Char(36)
+  businessId String   @db.Char(36)
+  kind       CostKind
+  label      String   @db.VarChar(120)
+  /// Fixed amount per order, and/or a percentage of the order total.
+  amount     Decimal? @db.Decimal(14, 2)
+  percent    Decimal? @db.Decimal(5, 2)
+  enabled    Boolean  @default(true)
+  updatedAt  DateTime @updatedAt @db.DateTime(3)
+
+  business Business @relation(fields: [businessId], references: [id])
+
+  @@index([businessId])
+}
+
+// ===================================================================== messaging
+// Phase 3+ (Baileys, WhatsApp Cloud, Messenger, Instagram).
+
+enum ChannelKind {
+  wa_baileys
+  wa_cloud
+  messenger
+  instagram
+}
+
+/// One sending identity: a linked WhatsApp number, a Cloud API phone number, a Page or an
+/// Instagram account. Baileys and Cloud API numbers are separate rows with separate credentials.
+model Channel {
+  id             String      @id @default(uuid(7)) @db.Char(36)
+  businessId     String      @db.Char(36)
+  kind           ChannelKind
+  label          String      @db.VarChar(60)
+  /// Provider id: Cloud API phone_number_id, Page id, Instagram account id.
+  externalId     String?     @db.VarChar(64)
+  /// E.164 digits for WhatsApp numbers. "One number, one provider" is enforced in Phase 3.
+  phone          String?     @db.VarChar(32)
+  status         String      @default("disconnected") @db.VarChar(16)
+  dailyLimit     Int         @default(250)
+  /// Linked phone only: the current QR code while pairing ({ qr, until }).
+  pairing        Json?
+  lastError      String?     @db.VarChar(300)
+  lastActivityAt DateTime?   @db.DateTime(3)
+  createdAt      DateTime    @default(now()) @db.DateTime(3)
+  updatedAt      DateTime    @updatedAt @db.DateTime(3)
+
+  business      Business          @relation(fields: [businessId], references: [id])
+  authKeys      BaileysAuthKey[]
+  conversations Conversation[]
+  templates     MessageTemplate[]
+
+  @@unique([businessId, kind, externalId])
+  @@index([businessId, kind])
+}
+
+/// Baileys session material, encrypted per key, so a session survives worker restarts and moves.
+model BaileysAuthKey {
+  channelId  String @db.Char(36)
+  /// Case-sensitive key name, stored as bytes.
+  key        Bytes  @db.VarBinary(191)
+  ciphertext Bytes  @db.Blob
+
+  channel Channel @relation(fields: [channelId], references: [id], onDelete: Cascade)
+
+  @@id([channelId, key])
+}
+
+model Contact {
+  id         String   @id @default(uuid(7)) @db.Char(36)
+  businessId String   @db.Char(36)
+  name       String   @db.VarChar(191)
+  customerId String?  @db.Char(36)
+  createdAt  DateTime @default(now()) @db.DateTime(3)
+
+  business      Business          @relation(fields: [businessId], references: [id])
+  customer      Customer?         @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  identities    ContactIdentity[]
+  conversations Conversation[]
+
+  @@index([businessId])
+}
+
+model ContactIdentity {
+  id          String      @id @default(uuid(7)) @db.Char(36)
+  businessId  String      @db.Char(36)
+  contactId   String      @db.Char(36)
+  channelKind ChannelKind
+  /// Phone digits, PSID or Instagram-scoped id.
+  externalId  String      @db.VarChar(191)
+
+  business Business @relation(fields: [businessId], references: [id])
+  contact  Contact  @relation(fields: [contactId], references: [id], onDelete: Cascade)
+
+  @@unique([businessId, channelKind, externalId])
+}
+
+enum ConversationStatus {
+  open
+  closed
+}
+
+enum ConversationMode {
+  auto
+  suggest
+  human
+}
+
+model Conversation {
+  id             String             @id @default(uuid(7)) @db.Char(36)
+  businessId     String             @db.Char(36)
+  contactId      String             @db.Char(36)
+  channelId      String             @db.Char(36)
+  orderId        String?            @db.Char(36)
+  status         ConversationStatus @default(open)
+  mode           ConversationMode   @default(auto)
+  /// settings: follows the AI settings · owner: chosen for this conversation.
+  modeSetBy      String             @default("settings") @db.VarChar(8)
+  needsHuman     Boolean            @default(false)
+  /// Why a person is needed, in plain language.
+  handoverReason String?            @db.VarChar(300)
+  handoverAt     DateTime?          @db.DateTime(3)
+  /// An AI draft waiting for the owner ({ text, sources, messageId, at }).
+  draft          Json?
+  /// What an automatic question is waiting for (e.g. { kind: "address", orderId }).
+  awaiting       Json?
+  unread         Int                @default(0)
+  lastInboundAt  DateTime?          @db.DateTime(3)
+  lastMessageAt  DateTime?          @db.DateTime(3)
+  createdAt      DateTime           @default(now()) @db.DateTime(3)
+
+  business Business  @relation(fields: [businessId], references: [id])
+  contact  Contact   @relation(fields: [contactId], references: [id])
+  channel  Channel   @relation(fields: [channelId], references: [id])
+  order    Order?    @relation(fields: [orderId], references: [id], onDelete: SetNull)
+  messages Message[]
+
+  @@index([businessId, status, lastMessageAt])
+  @@index([businessId, needsHuman, status])
+}
+
+enum MessageDirection {
+  in
+  out
+}
+
+enum MessageAuthor {
+  customer
+  ai
+  owner
+  system
+}
+
+enum MessageStatus {
+  queued
+  sent
+  delivered
+  read
+  failed
+  received
+}
+
+model Message {
+  id                String           @id @default(uuid(7)) @db.Char(36)
+  businessId        String           @db.Char(36)
+  conversationId    String           @db.Char(36)
+  direction         MessageDirection
+  author            MessageAuthor
+  status            MessageStatus
+  text              String?          @db.Text
+  /// Buttons, media, template parameters.
+  content           Json?
+  /// Set for incoming messages and once an outgoing one is accepted; unique per business.
+  providerMessageId String?          @db.VarChar(191)
+  /// Outgoing only: written before sending so a retried job never sends twice.
+  idempotencyKey    String?          @db.VarChar(191)
+  /// Why it wasn't delivered, in plain language.
+  error             String?          @db.VarChar(300)
+  createdAt         DateTime         @default(now()) @db.DateTime(3)
+
+  business     Business     @relation(fields: [businessId], references: [id])
+  conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+
+  @@unique([businessId, providerMessageId])
+  @@unique([businessId, idempotencyKey])
+  @@index([conversationId, createdAt])
+  @@index([businessId, direction, createdAt])
+}
+
+model MessageTemplate {
+  id         String   @id @default(uuid(7)) @db.Char(36)
+  businessId String   @db.Char(36)
+  channelId  String?  @db.Char(36)
+  name       String   @db.VarChar(100)
+  language   String   @db.VarChar(10)
+  status     String   @db.VarChar(16)
+  components Json
+  updatedAt  DateTime @updatedAt @db.DateTime(3)
+
+  business Business @relation(fields: [businessId], references: [id])
+  channel  Channel? @relation(fields: [channelId], references: [id], onDelete: SetNull)
+
+  @@unique([businessId, channelId, name, language])
+}
+
+// =========================================================================== ads
+// Phase 3+ (Meta Marketing, Insights, Conversions API).
+
+model MetaAdAccount {
+  id            String    @id @default(uuid(7)) @db.Char(36)
+  businessId    String    @db.Char(36)
+  externalId    String    @db.VarChar(32)
+  name          String    @db.VarChar(191)
+  currency      String    @db.Char(3)
+  timezone      String    @db.VarChar(64)
+  /// Meta account_status: 1 active, 2 disabled, 3 unsettled, 7 pending risk review, 9 grace period, 101 closed…
+  accountStatus Int       @default(1)
+  syncedAt      DateTime? @db.DateTime(3)
+  createdAt     DateTime  @default(now()) @db.DateTime(3)
+
+  business  Business   @relation(fields: [businessId], references: [id])
+  campaigns Campaign[]
+
+  @@unique([businessId, externalId])
+}
+
+model Campaign {
+  id              String    @id @default(uuid(7)) @db.Char(36)
+  businessId      String    @db.Char(36)
+  adAccountId     String    @db.Char(36)
+  externalId      String    @db.VarChar(32)
+  name            String    @db.VarChar(255)
+  objective       String    @db.VarChar(32)
+  /// NEXORA status shown to the owner (active, paused, in_review, ended, error), from Meta's effective_status.
+  status          String    @db.VarChar(16)
+  /// Meta's configured status (ACTIVE, PAUSED, ARCHIVED, DELETED) and effective_status.
+  metaStatus      String    @default("") @db.VarChar(16)
+  effectiveStatus String    @default("") @db.VarChar(32)
+  /// campaign: Advantage campaign budget · adset: budgets set per ad set (summed into dailyBudget).
+  budgetLevel     String    @default("campaign") @db.VarChar(8)
+  dailyBudget     Decimal?  @db.Decimal(14, 2)
+  lifetimeBudget  Decimal?  @db.Decimal(14, 2)
+  startTime       DateTime? @db.DateTime(3)
+  stopTime        DateTime? @db.DateTime(3)
+  /// Created through NEXORA (as opposed to found in the ad account).
+  createdByNexora Boolean   @default(false)
+  createdAt       DateTime  @default(now()) @db.DateTime(3)
+  updatedAt       DateTime  @updatedAt @db.DateTime(3)
+
+  business  Business      @relation(fields: [businessId], references: [id])
+  adAccount MetaAdAccount @relation(fields: [adAccountId], references: [id])
+  actions   AdAction[]
+
+  @@unique([adAccountId, externalId])
+  @@index([businessId, status])
+}
+
+enum InsightLevel {
+  account
+  campaign
+  adset
+  ad
+}
+
+/// Daily Meta results per entity. Unique per entity and day, so re-syncing overwrites.
+model InsightDaily {
+  id            String       @id @default(uuid(7)) @db.Char(36)
+  businessId    String       @db.Char(36)
+  level         InsightLevel
+  entityId      String       @db.VarChar(32)
+  date          DateTime     @db.Date
+  spend         Decimal      @db.Decimal(14, 2)
+  impressions   Int
+  clicks        Int
+  purchases     Int
+  purchaseValue Decimal      @db.Decimal(14, 2)
+
+  business Business @relation(fields: [businessId], references: [id])
+
+  @@unique([businessId, level, entityId, date])
+  @@index([businessId, date])
+}
+
+/// Every change NEXORA makes (or proposes) to an ad: before/after, approval and result.
+model AdAction {
+  id         String    @id @default(uuid(7)) @db.Char(36)
+  businessId String    @db.Char(36)
+  campaignId String?   @db.Char(36)
+  approvalId String?   @db.Char(36)
+  kind       String    @db.VarChar(32)
+  before     Json?
+  after      Json?
+  status     String    @db.VarChar(16)
+  error      String?   @db.VarChar(500)
+  executedAt DateTime? @db.DateTime(3)
+  createdAt  DateTime  @default(now()) @db.DateTime(3)
+
+  business Business  @relation(fields: [businessId], references: [id])
+  campaign Campaign? @relation(fields: [campaignId], references: [id], onDelete: SetNull)
+  approval Approval? @relation(fields: [approvalId], references: [id], onDelete: SetNull)
+
+  @@index([businessId, createdAt])
+}
+
+model MediaAsset {
+  id            String   @id @default(uuid(7)) @db.Char(36)
+  businessId    String   @db.Char(36)
+  kind          String   @db.VarChar(8)
+  /// Random storage name, outside the web root.
+  storageKey    String   @db.VarChar(191)
+  /// The file name the owner uploaded (display only).
+  name          String   @default("") @db.VarChar(191)
+  mimeType      String   @db.VarChar(100)
+  /// Set once uploaded to Meta: image hash or video id, for the ad account it was uploaded to.
+  metaAccountId String?  @db.VarChar(32)
+  metaImageHash String?  @db.VarChar(64)
+  metaVideoId   String?  @db.VarChar(32)
+  bytes         Int
+  width         Int?
+  height        Int?
+  createdAt     DateTime @default(now()) @db.DateTime(3)
+
+  business Business @relation(fields: [businessId], references: [id])
+
+  @@unique([storageKey])
+  @@index([businessId, createdAt])
+}
+
+/// Something that happened and may start automations: an order arriving, stock running low, a
+/// daily schedule. Unique per business and dedupeKey, so a repeated webhook or sync can never
+/// start the same automations twice.
+model AutomationEvent {
+  id           String    @id @default(uuid(7)) @db.Char(36)
+  businessId   String    @db.Char(36)
+  type         String    @db.VarChar(48)
+  /// The order, variant or campaign it is about (NEXORA id), if any.
+  subjectId    String?   @db.VarChar(64)
+  dedupeKey    String    @db.VarChar(191)
+  payload      Json
+  /// 0 for outside events; automations can't start chains deeper than a small limit.
+  depth        Int       @default(0)
+  /// pending → dispatched (matched against automations) | failed (gave up after retries)
+  status       String    @default("pending") @db.VarChar(16)
+  attempts     Int       @default(0)
+  occurredAt   DateTime  @db.DateTime(3)
+  dispatchedAt DateTime? @db.DateTime(3)
+  createdAt    DateTime  @default(now()) @db.DateTime(3)
+
+  business Business @relation(fields: [businessId], references: [id])
+
+  @@unique([businessId, dedupeKey])
+  @@index([status, createdAt])
+  @@index([businessId, createdAt])
+}
+
+/// One planned action of a run (send a message, notify the owner, flag an order…). Written before
+/// the action happens, so a retried or restarted job never performs it twice.
+model AutomationStep {
+  id           String    @id @default(uuid(7)) @db.Char(36)
+  businessId   String    @db.Char(36)
+  runId        String    @db.Char(36)
+  index        Int
+  action       String    @db.VarChar(32)
+  params       Json
+  status       RunStatus @default(pending)
+  scheduledFor DateTime  @db.DateTime(3)
+  attempts     Int       @default(0)
+  /// The action may have happened but NEXORA can't be sure: never repeated automatically.
+  inDoubt      Boolean   @default(false)
+  summary      String    @default("") @db.VarChar(255)
+  error        String?   @db.VarChar(1000)
+  output       Json?
+  startedAt    DateTime? @db.DateTime(3)
+  finishedAt   DateTime? @db.DateTime(3)
+  createdAt    DateTime  @default(now()) @db.DateTime(3)
+
+  business Business      @relation(fields: [businessId], references: [id])
+  run      AutomationRun @relation(fields: [runId], references: [id], onDelete: Cascade)
+
+  @@unique([runId, index])
+  @@index([status, scheduledFor])
+  @@index([businessId, status])
+}
+
+/// A rule the owner built: trigger, conditions, steps (action, channel, wait) and schedule.
+model Workflow {
+  id          String    @id @default(uuid(7)) @db.Char(36)
+  businessId  String    @db.Char(36)
+  name        String    @db.VarChar(120)
+  templateKey String?   @db.VarChar(64)
+  trigger     String    @db.VarChar(48)
+  /// { conditions, steps, schedule } validated with the shared WorkflowInput schema.
+  definition  Json
+  enabled     Boolean   @default(false)
+  pausedAt    DateTime? @db.DateTime(3)
+  createdAt   DateTime  @default(now()) @db.DateTime(3)
+  updatedAt   DateTime  @updatedAt @db.DateTime(3)
+
+  business Business @relation(fields: [businessId], references: [id])
+
+  @@index([businessId, trigger])
+}

@@ -1,0 +1,79 @@
+# Builds the desktop app for Windows, macOS and Linux and puts the installers in a DRAFT GitHub
+# release (you publish it). Run it by pushing a tag like desktop-v0.1.0, or by hand from the
+# Actions tab. Untested until the repository is pushed to GitHub. See docs/DESKTOP.md.
+#
+# Updates: set the repository variable TAURI_UPDATER_PUBKEY (the public key) and the secrets
+# TAURI_SIGNING_PRIVATE_KEY and TAURI_SIGNING_PRIVATE_KEY_PASSWORD. Without them the apps are built
+# without the updater. Windows and macOS builds are not code-signed unless you add those
+# certificates (docs/DESKTOP.md); they then show a warning on first start.
+name: Desktop release
+
+on:
+  push:
+    tags: ['desktop-v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            args: '--bundles deb,appimage'
+          - os: windows-latest
+            args: '--bundles nsis,msi'
+          - os: macos-latest
+            args: '--target aarch64-apple-darwin --bundles app,dmg'
+          - os: macos-latest
+            args: '--target x86_64-apple-darwin --bundles app,dmg'
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Linux libraries for Tauri
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev patchelf
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ runner.os == 'macOS' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop/src-tauri
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - name: Updater settings (only when a public key is configured)
+        id: updater
+        shell: bash
+        env:
+          PUBKEY: ${{ vars.TAURI_UPDATER_PUBKEY }}
+          ENDPOINT: https://github.com/${{ github.repository }}/releases/latest/download/latest.json
+        run: |
+          if [ -n "$PUBKEY" ]; then
+            node -e 'const fs=require("fs");fs.writeFileSync("apps/desktop/src-tauri/tauri.updater.conf.json",JSON.stringify({bundle:{createUpdaterArtifacts:true},plugins:{updater:{pubkey:process.env.PUBKEY,endpoints:[process.env.ENDPOINT]}}},null,2))'
+            echo "args=--config src-tauri/tauri.updater.conf.json" >> "$GITHUB_OUTPUT"
+          else
+            echo "No TAURI_UPDATER_PUBKEY: building without updates."
+          fi
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          projectPath: apps/desktop
+          tauriScript: npx tauri
+          args: ${{ matrix.args }} ${{ steps.updater.outputs.args }}
+          tagName: ${{ github.ref_type == 'tag' && github.ref_name || format('desktop-v{0}', github.run_number) }}
+          releaseName: NEXORA desktop ${{ github.ref_type == 'tag' && github.ref_name || github.run_number }}
+          releaseBody: Installers for Windows, macOS and Linux. See docs/DESKTOP.md for which file to use.
+          releaseDraft: true
+          prerelease: false
+          includeUpdaterJson: ${{ vars.TAURI_UPDATER_PUBKEY != '' }}

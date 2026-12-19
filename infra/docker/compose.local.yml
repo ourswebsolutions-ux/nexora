@@ -1,0 +1,124 @@
+# NEXORA on your own computer (local mode). Runs only while this computer is on and awake: when it
+# sleeps or shuts down, automations, AI replies and syncs stop and continue when it is back.
+#   infra/scripts/local.sh start        # first start creates infra/docker/.env.local with new secrets
+# Then open http://127.0.0.1:4000, or choose "This computer" in the NEXORA desktop app.
+#
+# Everything listens on 127.0.0.1 only: nothing is reachable from the network, which is why plain
+# http is acceptable here (and only here). Without a public https address Shopify is checked every
+# 5 minutes and Meta messages (Messenger, Instagram, WhatsApp Business Platform) can't arrive.
+# A WhatsApp phone linked with a QR code works.
+
+x-logging: &logging
+  driver: json-file
+  options: { max-size: "10m", max-file: "3" }
+
+x-server-env: &server-env
+  NODE_ENV: production
+  NEXORA_MODE: local
+  HOST: 0.0.0.0
+  PORT: "4000"
+  DATABASE_URL: mysql://nexora:${MYSQL_PASSWORD}@mysql:3306/nexora
+  JOBS_DATABASE_URL: mysql://nexora:${MYSQL_PASSWORD}@mysql:3306/nexora_jobs
+  NEXORA_MASTER_KEY: ${NEXORA_MASTER_KEY:?set NEXORA_MASTER_KEY}
+  NEXORA_MASTER_KEY_VERSION: ${NEXORA_MASTER_KEY_VERSION:-1}
+  NEXORA_PREVIOUS_KEYS: ${NEXORA_PREVIOUS_KEYS:-}
+  PUBLIC_URL: http://127.0.0.1:${NEXORA_LOCAL_PORT:-4000}
+  CORS_ORIGINS: http://localhost:${NEXORA_LOCAL_PORT:-4000}
+  INTERNAL_TOKEN: ${INTERNAL_TOKEN:?set INTERNAL_TOKEN}
+  INTERNAL_API_URL: http://api:4000
+  LOG_LEVEL: ${LOG_LEVEL:-info}
+  MEDIA_DIR: /app/media
+  WEB_DIR: /app/web
+
+services:
+  mysql:
+    image: mysql:8.4
+    restart: unless-stopped
+    logging: *logging
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?set MYSQL_ROOT_PASSWORD}
+      MYSQL_DATABASE: nexora
+      MYSQL_USER: nexora
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?set MYSQL_PASSWORD}
+    volumes:
+      - mysql:/var/lib/mysql
+      - ./mysql/nexora.cnf:/etc/mysql/conf.d/nexora.cnf:ro
+      - ./mysql/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p\"$$MYSQL_ROOT_PASSWORD\" --silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+    stop_grace_period: 60s
+
+  migrate:
+    build: { context: ../.., dockerfile: infra/docker/Dockerfile, target: server }
+    image: nexora-server:${NEXORA_VERSION:-latest}
+    restart: "no"
+    logging: *logging
+    command: ["sh", "-c", "cd packages/db && exec npx --no-install prisma migrate deploy"]
+    environment: *server-env
+    depends_on:
+      mysql: { condition: service_healthy }
+
+  api:
+    image: nexora-server:${NEXORA_VERSION:-latest}
+    restart: unless-stopped
+    init: true
+    logging: *logging
+    command: ["node", "apps/server/dist/main.api.js"]
+    environment: *server-env
+    ports:
+      - "127.0.0.1:${NEXORA_LOCAL_PORT:-4000}:4000"
+    volumes:
+      - media:/app/media
+    depends_on:
+      mysql: { condition: service_healthy }
+      migrate: { condition: service_completed_successfully }
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4000/api/v1/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      start_period: 30s
+      retries: 4
+
+  worker:
+    image: nexora-server:${NEXORA_VERSION:-latest}
+    restart: unless-stopped
+    init: true
+    logging: *logging
+    command: ["node", "apps/server/dist/main.worker.js"]
+    environment: *server-env
+    volumes:
+      - media:/app/media
+    depends_on:
+      api: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "node", "-e", "try{process.exit(Date.now()-require('fs').statSync('/tmp/nexora-worker.alive').mtimeMs<180000?0:1)}catch{process.exit(1)}"]
+      interval: 60s
+      timeout: 5s
+      start_period: 120s
+      retries: 3
+    stop_grace_period: 30s
+
+  # Daily at BACKUP_TIME (UTC), and at start when the last backup is over a day old, because a laptop
+  # is often off at night. Backups land in infra/docker/backups/ unless BACKUP_DIR says otherwise.
+  backup:
+    build: { context: ../.., dockerfile: infra/docker/Dockerfile, target: backup }
+    image: nexora-backup:${NEXORA_VERSION:-latest}
+    restart: unless-stopped
+    logging: *logging
+    environment:
+      MYSQL_HOST: mysql
+      MYSQL_PWD: ${MYSQL_ROOT_PASSWORD}
+      BACKUP_TIME: ${BACKUP_TIME:-12:00}
+      BACKUP_AGE_RECIPIENT: ${BACKUP_AGE_RECIPIENT:-}
+    volumes:
+      - ${BACKUP_DIR:-./backups}:/backups
+      - media:/media
+    depends_on:
+      mysql: { condition: service_healthy }
+
+volumes:
+  mysql:
+  media:

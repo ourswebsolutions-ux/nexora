@@ -1,0 +1,14 @@
+**/node_modules
+**/.next
+**/out
+**/dist
+**/coverage
+**/.env
+**/.env.*
+!**/.env.example
+!apps/web/.env.production
+packages/db/src/generated
+.git
+**/target
+apps/desktop/src-tauri/gen
+infra/docker/backups

@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# Restores one backup made by nexora-backup: both databases and the media, from the files with the
+# given stamp, e.g.  nexora-restore 20261215T031500Z
+# REPLACES the current data. The api and the worker must be stopped first; infra/scripts/restore.sh
+# does that, takes a safety backup first, and asks for confirmation.
+# Encrypted backups (.age) need the private key: AGE_IDENTITY_FILE, the path of the age key file.
+set -euo pipefail
+: "${MYSQL_PWD:?MYSQL_PWD is required}"
+export MYSQL_PWD
+stamp="${1:?usage: nexora-restore <stamp>   (see the file names in the backup folder)}"
+host="${MYSQL_HOST:-mysql}" port="${MYSQL_PORT:-3306}" user="${MYSQL_USER:-root}"
+dir="${BACKUP_DIR:-/backups}" media="${MEDIA_DIR:-/media}"
+dbs="${BACKUP_DATABASES:-nexora nexora_jobs}"
+find_one() { find "$dir" \( -name "$1" -o -name "$1.age" \) -type f | sort | head -n 1; }
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+plain() { # the readable .gz of a backup file, decrypting an .age copy into a private temp folder
+  local f="$1"
+  case "$f" in
+    *.age)
+      [ -n "${AGE_IDENTITY_FILE:-}" ] && [ -r "$AGE_IDENTITY_FILE" ] || { echo "$(basename "$f") is encrypted: give the age private key (AGE_IDENTITY)." >&2; return 1; }
+      age -d -i "$AGE_IDENTITY_FILE" -o "$work/$(basename "${f%.age}")" "$f" || { echo "Couldn't decrypt $(basename "$f") with that key." >&2; return 1; }
+      echo "$work/$(basename "${f%.age}")" ;;
+    *) echo "$f" ;;
+  esac
+}
+# Check every file (and decrypt) before anything is replaced.
+declare -A ready
+for db in $dbs; do
+  f="$(find_one "$db-$stamp.sql.gz")"
+  [ -n "$f" ] || { echo "No backup of $db with stamp $stamp in $dir." >&2; exit 1; }
+  ready[$db]="$(plain "$f")" || exit 1
+  gzip -t "${ready[$db]}" || { echo "The backup of $db is damaged." >&2; exit 1; }
+done
+m="$(find_one "media-$stamp.tar.gz")"
+[ -z "$m" ] || { m="$(plain "$m")" && gzip -t "$m"; } || exit 1
+for db in $dbs; do
+  f="${ready[$db]}"
+  # Empty the database first, so tables added after the backup don't survive next to old data.
+  mysql -h"$host" -P"$port" -u"$user" --protocol=TCP -e "DROP DATABASE IF EXISTS \`$db\`; CREATE DATABASE \`$db\` CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;"
+  gzip -dc "$f" | mysql -h"$host" -P"$port" -u"$user" --protocol=TCP
+  echo "restored $db from $(basename "$f")"
+done
+if [ -n "$m" ]; then
+  mkdir -p "$media"
+  find "$media" -mindepth 1 -delete
+  tar -C "$media" -xzf "$m"
+  echo "restored media from $(basename "$m")"
+else
+  echo "no media in this backup (none had been uploaded); media left as it is"
+fi

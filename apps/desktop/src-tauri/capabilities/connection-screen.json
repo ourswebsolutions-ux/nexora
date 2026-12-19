@@ -1,0 +1,13 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "connection-screen",
+  "description": "The connection screen bundled in the app (/desktop/): pick, check and open a NEXORA. Local pages only: these commands are never given to a server's pages.",
+  "windows": ["main"],
+  "permissions": [
+    "allow-desktop-get-config",
+    "allow-desktop-save-config",
+    "allow-desktop-check-server",
+    "allow-desktop-open-server",
+    "allow-desktop-info"
+  ]
+}

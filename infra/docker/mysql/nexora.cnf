@@ -1,0 +1,14 @@
+# MySQL 8.4 settings for NEXORA (docs/ARCHITECTURE.md §2.3.1).
+[mysqld]
+character-set-server = utf8mb4
+collation-server = utf8mb4_0900_ai_ci
+default-time-zone = '+00:00'
+# Point-in-time recovery: keep binary logs for 7 days (backups are nightly).
+log-bin = mysql-bin
+binlog_expire_logs_seconds = 604800
+# Sidequest claims jobs with SELECT … FOR UPDATE SKIP LOCKED; READ COMMITTED keeps gap locks out of the way.
+transaction-isolation = READ-COMMITTED
+max_connections = 200
+# Modest defaults for a small VPS; raise innodb_buffer_pool_size on bigger machines.
+innodb_buffer_pool_size = 512M
+skip-name-resolve
