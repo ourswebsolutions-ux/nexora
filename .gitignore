@@ -21,3 +21,4 @@ apps/desktop/src-tauri/gen/schemas/
 apps/desktop/src-tauri/tauri.updater.conf.json
 # Markdown docs and reports stay on this computer, not in the repository
 *.md
+!README.md
